@@ -1,0 +1,25 @@
+{
+  "_readme": "Prefix publik yang diteruskan portal ke app internal (path diteruskan apa adanya, app tahu BASE-nya).",
+  "routes": {
+    "/tracker": {
+      "port": 8095,
+      "label": "Location Tracker dashboard"
+    },
+    "/checklist": {
+      "port": 8096,
+      "label": "Store Checklist dashboard"
+    },
+    "/sosmed": {
+      "port": 8097,
+      "label": "Social Media dashboard"
+    },
+    "/bazaar": {
+      "port": 8098,
+      "label": "Bazaar planner"
+    },
+    "/finstore": {
+      "port": 8101,
+      "label": "Finstore Store Performance dashboard"
+    }
+  }
+}

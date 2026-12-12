@@ -1,0 +1,61 @@
+{
+  "_readme": "Satu baris per modul: {id,label,app,url,mode,sso}. mode=frame (iframe) atau tab (buka tab baru). sso=true → portal kirim token handoff ke <app>/sso lalu app redirect ke url modul. Tambahkan &embed=1 di url supaya app menyembunyikan header/nav-nya. Tidak perlu restart app.",
+  "modules": [
+    {
+      "id": "bz_calendar",
+      "label": "Kalender Bazaar",
+      "app": "Bazaar Calendar",
+      "url": "https://bazaar.mataharijakarta.cloud/planner?embed=1",
+      "mode": "frame",
+      "sso": true
+    },
+    {
+      "id": "loc_report",
+      "label": "Operations Dashboard",
+      "app": "Location Tracker",
+      "url": "/tracker/?embed=1",
+      "mode": "frame",
+      "sso": true
+    },
+    {
+      "id": "sc_dashboard",
+      "label": "Store Checklist Dashboard",
+      "app": "Store Checklist",
+      "url": "/checklist/?embed=1",
+      "mode": "frame",
+      "sso": true
+    },
+    {
+      "id": "smt_weekly",
+      "label": "Weekly Matrix",
+      "app": "Social Media Tracker",
+      "url": "https://sosmedtracker.mataharijakarta.cloud/?embed=1&page=weekly",
+      "mode": "frame",
+      "sso": true
+    },
+    {
+      "id": "smt_summary",
+      "label": "Performance Summary",
+      "app": "Social Media Tracker",
+      "url": "https://sosmedtracker.mataharijakarta.cloud/?embed=1&page=summary",
+      "mode": "frame",
+      "sso": true
+    },
+    {
+      "id": "fs_report",
+      "label": "Store Performance (Finstore)",
+      "app": "Store Performance",
+      "url": "/finstore/?embed=1",
+      "mode": "frame",
+      "sso": true
+    },
+    {
+      "id": "ct_home",
+      "label": "Coaching & Training",
+      "app": "Coaching & Training Tracker",
+      "url": "https://coaching.mataharijakarta.cloud/?embed=1",
+      "mode": "frame",
+      "sso": true
+    }
+  ]
+}
