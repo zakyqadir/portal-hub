@@ -31,6 +31,7 @@ ENV_FILE = ROOT / ".env"
 SECRET_FILE = ROOT / ".secret"
 
 COOKIE = "ph_session"
+DEFAULT_PIN = "1234"  # FEAT-AUTH-SHA256: login dengan PIN default wajib ganti password
 SESSION_TTL = 8 * 3600          # 8 jam
 MAX_FAILS = 5                   # 5 gagal ...
 FAIL_WINDOW = 10 * 60           # ... per 10 menit per NIK
@@ -260,7 +261,22 @@ def authenticate(nik: str, pin: str) -> tuple[dict | None, str]:
         "name": str(row.get("Name") or nik),
         "role": str(row.get("ROLE") or "").strip().upper(),
         "store": str(row.get("Store_Code") or "").strip(),
+        "must_change": pin in (DEFAULT_PIN,),
     }, ""
+
+
+def sb_patch(table: str, filt: str, values: dict) -> bool:
+    """FEAT-AUTH-SHA256: update baris ke cloud via PostgREST (Prefer minimal)."""
+    url = f"{SB_URL.rstrip('/')}/rest/v1/{table}?{filt}"
+    req = urllib.request.Request(url, data=json.dumps(values).encode(), method="PATCH", headers={
+        "apikey": SB_KEY, "Authorization": f"Bearer {SB_KEY}",
+        "Content-Type": "application/json", "Prefer": "return=minimal"})
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            resp.read()
+        return True
+    except Exception:
+        return False
 
 
 # ------------------------------------------------------------------------- html
@@ -434,6 +450,24 @@ def page_login(error: str = "") -> str:
 </form></div></body></html>"""
 
 
+def page_change_password(user: dict, error: str = "") -> str:
+    """FEAT-AUTH-SHA256: halaman wajib ganti password (dipanggil saat PIN masih default)."""
+    err = f'<p class="err">{html.escape(error)}</p>' if error else ""
+    who = html.escape(str(user.get("nik") or ""))
+    note = ('<p class="sub">Akun Anda masih memakai PIN default — ganti password sebelum melanjutkan.</p>'
+            if user.get("must_change") else "")
+    return f"""<!DOCTYPE html><html lang="id"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Portal Hub — Ganti Password</title><style>{CSS}</style></head><body>
+<div class="login"><form class="card" method="post" action="/change-password">
+<h1>Ganti Password</h1><p class="sub">{who}</p>{note}
+<label for="cur">Password saat ini</label><input id="cur" name="current" type="password" autocomplete="current-password" required>
+<label for="nw">Password baru</label><input id="nw" name="new" type="password" minlength="8" maxlength="64" autocomplete="new-password" placeholder="8–64 karakter" required>
+<label for="cf">Konfirmasi password baru</label><input id="cf" name="confirm" type="password" autocomplete="new-password" placeholder="Ulangi password baru" required>
+<button class="go" type="submit">Simpan Password Baru</button>{err}
+</form></div></body></html>"""
+
+
 def page_shell(user: dict, modules: list[dict]) -> str:
     items = []
     for mod in modules:
@@ -582,6 +616,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:  # noqa: N802
         path = urllib.parse.urlsplit(self.path).path
+        early_user = self._user()
+        if early_user and early_user.get("must_change") and path not in (
+                "/change-password", "/logout", "/favicon.ico", "/health"):
+            return self._redirect("/change-password")
         for prefix, cfg in load_proxy().items():
             if path == prefix or path.startswith(prefix + "/"):
                 return self._proxy(int(cfg["port"]))
@@ -609,6 +647,11 @@ class Handler(BaseHTTPRequestHandler):
             if self._user():
                 return self._redirect("/")
             return self._html(200, page_login())
+        if path == "/change-password":
+            u = self._user()
+            if not u:
+                return self._redirect("/login")
+            return self._html(200, page_change_password(u))
         if path == "/logout":
             return self._redirect("/login", self._cookie_header(None))
         if path == "/favicon.ico":
@@ -628,7 +671,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:  # noqa: N802
         path = urllib.parse.urlsplit(self.path).path
-        if path != "/login":
+        if path not in ("/login", "/change-password"):
             return self._send(404, b"not found", "text/plain; charset=utf-8")
         try:
             length = min(int(self.headers.get("Content-Length") or 0), MAX_BODY)
@@ -638,11 +681,42 @@ class Handler(BaseHTTPRequestHandler):
         form = urllib.parse.parse_qs(raw)
         nik = (form.get("nik") or [""])[0]
         pin = (form.get("pin") or [""])[0]
-        user, error = authenticate(nik, pin)
+        if path == "/login":
+            user, error = authenticate(nik, pin)
+            if not user:
+                code = 429 if "Terlalu banyak" in error else 401
+                return self._html(code, page_login(error))
+            target = "/change-password" if user.get("must_change") else "/"
+            return self._redirect(target, self._cookie_header(sign_session(user)))
+        # --- /change-password (FEAT-AUTH-SHA256) ---
+        user = self._user()
         if not user:
-            code = 429 if "Terlalu banyak" in error else 401
-            return self._html(code, page_login(error))
-        return self._redirect("/", self._cookie_header(sign_session(user)))
+            return self._redirect("/login")
+        cur = (form.get("current") or [""])[0]
+        nw = (form.get("new") or [""])[0].strip()
+        cf = (form.get("confirm") or [""])[0].strip()
+        err = ""
+        if len(nw) < 8 or len(nw) > 64:
+            err = "Password harus 8–64 karakter."
+        elif nw not in (cf,):
+            err = "Konfirmasi password tidak sama."
+        elif nw in (DEFAULT_PIN,):
+            err = "Password baru tidak boleh PIN default."
+        else:
+            chk, _ = authenticate(str(user.get("nik") or ""), cur)
+            if chk is None:
+                err = "Password saat ini salah."
+            else:
+                digest = hashlib.sha256(nw.encode("utf-8")).hexdigest()
+                okw = sb_patch("core_employee_master",
+                               "ID=eq." + urllib.parse.quote(str(user.get("nik") or "")),
+                               {"Password": digest})
+                if not okw:
+                    err = "Gagal menyimpan ke cloud."
+        if err:
+            return self._html(400, page_change_password(user, err))
+        fresh = dict(user, must_change=False)
+        return self._redirect("/", self._cookie_header(sign_session(fresh)))
 
     # -- log: satu baris per request, tanpa query string
 
