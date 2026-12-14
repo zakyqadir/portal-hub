@@ -462,7 +462,7 @@ def page_change_password(user: dict, error: str = "") -> str:
 <div class="login"><form class="card" method="post" action="/change-password">
 <h1>Ganti Password</h1><p class="sub">{who}</p>{note}
 <label for="cur">Password saat ini</label><input id="cur" name="current" type="password" autocomplete="current-password" required>
-<label for="nw">Password baru</label><input id="nw" name="new" type="password" minlength="8" maxlength="64" autocomplete="new-password" placeholder="8–64 karakter" required>
+<label for="nw">Password baru</label><input id="nw" name="new" type="password" minlength="6" maxlength="64" autocomplete="new-password" placeholder="6–64 karakter" required>
 <label for="cf">Konfirmasi password baru</label><input id="cf" name="confirm" type="password" autocomplete="new-password" placeholder="Ulangi password baru" required>
 <button class="go" type="submit">Simpan Password Baru</button>{err}
 </form></div></body></html>"""
@@ -696,8 +696,8 @@ class Handler(BaseHTTPRequestHandler):
         nw = (form.get("new") or [""])[0].strip()
         cf = (form.get("confirm") or [""])[0].strip()
         err = ""
-        if len(nw) < 8 or len(nw) > 64:
-            err = "Password harus 8–64 karakter."
+        if len(nw) < 6 or len(nw) > 64:
+            err = "Password harus 6–64 karakter."
         elif nw not in (cf,):
             err = "Konfirmasi password tidak sama."
         elif nw in (DEFAULT_PIN,):
