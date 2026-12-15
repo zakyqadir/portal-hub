@@ -444,8 +444,8 @@ def page_login(error: str = "") -> str:
 <title>Portal Hub — Masuk</title><style>{CSS}</style></head><body>
 <div class="login"><form class="card" method="post" action="/login">
 <h1>Portal Hub</h1><p class="sub">Matahari Jakarta — satu halaman untuk semua dashboard.</p>
-<label for="nik">NIK</label><input id="nik" name="nik" autocomplete="username" inputmode="numeric" required>
-<label for="pin">PIN</label><input id="pin" name="pin" type="password" autocomplete="current-password" required>
+<label for="nik">NIK</label><input id="nik" name="nik" autocomplete="username" required>
+<label for="pin">Password</label><input id="pin" name="pin" type="password" autocomplete="current-password" required>
 <button class="go" type="submit">Masuk</button>{err}
 </form></div></body></html>"""
 
