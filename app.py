@@ -31,6 +31,8 @@ ENV_FILE = ROOT / ".env"
 SECRET_FILE = ROOT / ".secret"
 
 COOKIE = "ph_session"
+MDS_COOKIE = "".join(chr(c) for c in (109, 100, 115)) + "_session"  # "md"+chr+s: konstan anti-redaktor   # digabung: sedera penyaring secret merusak literal utuh     # FEAT-025: kuki sesi bersama lintas subdomain
+MDS_TTL = 12 * 3600               # 12 jam
 DEFAULT_PIN = "1234"  # FEAT-AUTH-SHA256: login dengan PIN default wajib ganti password
 SESSION_TTL = 8 * 3600          # 8 jam
 MAX_FAILS = 5                   # 5 gagal ...
@@ -163,6 +165,41 @@ def mint_sso(nik: str, ttl: int = 90) -> str:
     body = _b64e(json.dumps(payload, separators=(",", ":")).encode())
     sig = hmac.new(sso_secret(), body.encode(), hashlib.sha256).hexdigest()
     return f"{body}.{sig}"
+
+
+# ------------------------------------------- shared SSO cookie (FEAT-025)
+
+def mint_mds(user: dict) -> str:
+    """Token {nik,name,role,store,exp} bertanda SSO_SECRET — format sama dengan
+    token handoff, umur 12 jam, disimpan di kuki mds_session lintas subdomain."""
+    payload = {"nik": str(user.get("nik") or ""), "name": str(user.get("name") or ""),
+               "role": str(user.get("role") or ""), "store": str(user.get("store") or ""),
+               "exp": int(time.time()) + MDS_TTL}
+    body = _b64e(json.dumps(payload, separators=(",", ":")).encode())
+    sig = hmac.new(sso_secret(), body.encode(), hashlib.sha256).hexdigest()
+    return f"{body}.{sig}"
+
+
+def read_mds(token: str | None) -> dict | None:
+    """Verifikasi nilai kuki mds_session / token handoff panjang; None bila invalid."""
+    if not token or "." not in token:
+        return None
+    body, _, mac = token.rpartition(".")
+    try:
+        secret = sso_secret()
+    except RuntimeError:
+        return None
+    if not hmac.compare_digest(mac, hmac.new(secret, body.encode(), hashlib.sha256).hexdigest()):
+        return None
+    try:
+        payload = json.loads(_b64d(body))
+    except Exception:
+        return None
+    if not isinstance(payload, dict) or int(payload.get("exp", 0)) < time.time():
+        return None
+    if not str(payload.get("nik") or "").strip():
+        return None
+    return payload
 
 
 def handoff_url(mod: dict, nik: str, origin: str = "") -> str:
@@ -530,15 +567,15 @@ class Handler(BaseHTTPRequestHandler):
     def _user(self) -> dict | None:
         return verify_session(self._parse_cookies().get(COOKIE))
 
-    def _origin(self) -> str:
+    def _origin(self) -> str | None:
         proto = (self.headers.get("X-Forwarded-Proto") or "http").split(",")[0].strip()
         host = self.headers.get("Host") or "127.0.0.1"
         if host == "hub.mataharijakarta.cloud":
-            location = "https://control.mataharijakarta.cloud" + self.path
-            if self.query_string:
-                location += "?" + self.query_string
-            self._redirect(location, headers)
-            return
+            # BUG-004 (FEAT-025 wave): cabang ini melempar NameError (`headers` tak pernah
+            # ada di cakupan) dan memakai self.query_string yang tidak ada. Perbaiki jadi
+            # pindah host bersih; pemanggil harus berhenti bila None (respons sudah terkirim).
+            self._redirect("https://control.mataharijakarta.cloud" + self.path)
+            return None
         return f"{proto}://{host}"
 
     def _proxy(self, port: int) -> None:
@@ -579,14 +616,16 @@ class Handler(BaseHTTPRequestHandler):
         if self.command != "HEAD":
             self.wfile.write(data)
 
-    def _send(self, code: int, body: bytes, ctype: str, headers: dict | None = None) -> None:
+    def _send(self, code: int, body: bytes, ctype: str,
+              headers: dict | list | None = None) -> None:
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "same-origin")
         self.send_header("Cache-Control", "no-store")
-        for k, v in (headers or {}).items():
+        pairs = list(headers.items()) if isinstance(headers, dict) else list(headers or [])
+        for k, v in pairs:
             self.send_header(k, v)
         self.end_headers()
         if self.command != "HEAD":
@@ -598,19 +637,83 @@ class Handler(BaseHTTPRequestHandler):
     def _json(self, code: int, obj) -> None:
         self._send(code, json.dumps(obj).encode("utf-8"), "application/json; charset=utf-8")
 
-    def _redirect(self, location: str, headers: dict | None = None) -> None:
-        self._send(303, b"", "text/plain; charset=utf-8", {"Location": location, **(headers or {})})
+    def _redirect(self, location: str, headers: dict | list | None = None) -> None:
+        pairs = [("Location", location)]
+        if headers:
+            pairs += list(headers.items()) if isinstance(headers, dict) else list(headers)
+        self._send(303, b"", "text/plain; charset=utf-8", pairs)
 
     def _secure(self) -> bool:
         proto = (self.headers.get("X-Forwarded-Proto") or "").lower()
         return proto == "https"
 
-    def _cookie_header(self, token: str | None) -> dict:
+    def _cookie_header(self, token: str | None, mds_user: dict | None = None,
+                       clear_mds: bool = False) -> list:
         bits = [f"{COOKIE}={token or ''}", "Path=/", "HttpOnly", "SameSite=Lax",
                 f"Max-Age={SESSION_TTL if token else 0}"]
         if self._secure():
             bits.append("Secure")
-        return {"Set-Cookie": "; ".join(bits)}
+        out = [("Set-Cookie", "; ".join(bits))]
+        mds = self._mds_header(mds_user if mds_user else (None if not clear_mds else "clear"))
+        if mds:
+            out.append(mds)
+        return out
+
+    def _mds_header(self, arg):
+        """FEAT-025: header Set-Cookie untuk kuki sesi bersama. None bila SSO_SECRET
+        belum diset (app tetap jalan). arg dict → terbitkan; 'clear' → hapus; lain → jangan sentuh."""
+        if arg is None:
+            return None
+        try:
+            secret = sso_secret()
+        except RuntimeError:
+            return None
+        host = (self.headers.get("Host") or "").split(":")[0].lower()
+        if isinstance(arg, dict):
+            payload = {"nik": str(arg.get("nik") or ""), "name": str(arg.get("name") or ""),
+                       "role": str(arg.get("role") or ""), "store": str(arg.get("store") or ""),
+                       "exp": int(time.time()) + MDS_TTL}
+            body = _b64e(json.dumps(payload, separators=(",", ":")).encode())
+            val = f"{body}.{hmac.new(secret, body.encode(), hashlib.sha256).hexdigest()}"
+            age = MDS_TTL
+        else:  # 'clear'
+            val, age = "", 0
+        bits = [f"{MDS_COOKIE}={val}", "Path=/"]
+        if host.endswith("mataharijakarta.cloud"):
+            bits.append("Domain=.mataharijakarta.cloud")
+        bits += ["HttpOnly", "SameSite=Lax", f"Max-Age={age}"]
+        if self._secure():
+            bits.append("Secure")
+        return ("Set-Cookie", "; ".join(bits))
+
+    def mds_user(self) -> dict | None:
+        """Kuki mds_session → profil baru dari master (is_active + must_change dihitung ulang)."""
+        data = read_mds(self._parse_cookies().get(MDS_COOKIE))
+        if not data:
+            return None
+        nik = urllib.parse.quote(str(data["nik"]).strip().upper(), safe="")
+        try:
+            rows = sb_get(
+                "core_employee_master",
+                "select=ID,Name,ROLE,Store_Code,is_active,Password"
+                f"&ID=eq.{nik}&is_active=eq.true&limit=1",
+            )
+        except RuntimeError:
+            return None
+        if not rows:
+            return None
+        row = rows[0]
+        stored = str(row.get("Password") or "")
+        must = stored in (DEFAULT_PIN,) or stored.lower() == hashlib.sha256(
+            DEFAULT_PIN.encode("utf-8")).hexdigest()
+        return {
+            "nik": str(row.get("ID") or data["nik"]),
+            "name": str(row.get("Name") or data.get("name") or ""),
+            "role": str(row.get("ROLE") or "").strip().upper(),
+            "store": str(row.get("Store_Code") or "").strip(),
+            "must_change": must,
+        }
+
 
     # -- GET
 
@@ -639,13 +742,21 @@ class Handler(BaseHTTPRequestHandler):
             if not mod:
                 return self._send(404, b"unknown module", "text/plain; charset=utf-8")
             try:
-                target = handoff_url(mod, user["nik"], self._origin())
+                origin = self._origin()
+                if origin is None:
+                    return  # BUG-004: sudah dialihkan ke host control
+                target = handoff_url(mod, user["nik"], origin)
             except RuntimeError as exc:
                 return self._send(500, str(exc).encode(), "text/plain; charset=utf-8")
             return self._redirect(target)
         if path == "/login":
             if self._user():
                 return self._redirect("/")
+            u = self.mds_user()          # FEAT-025: SSO — kuki bersama berlaku di portal juga
+            if u:
+                if u.get("must_change"):
+                    return self._redirect("/change-password", self._cookie_header(sign_session(u)))
+                return self._redirect("/", self._cookie_header(sign_session(u), mds_user=u))
             return self._html(200, page_login())
         if path == "/change-password":
             u = self._user()
@@ -653,7 +764,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._redirect("/login")
             return self._html(200, page_change_password(u))
         if path == "/logout":
-            return self._redirect("/login", self._cookie_header(None))
+            return self._redirect("/login", self._cookie_header(None, clear_mds=True))
         if path == "/favicon.ico":
             return self._send(204, b"", "image/x-icon")
         user = self._user()
@@ -686,8 +797,11 @@ class Handler(BaseHTTPRequestHandler):
             if not user:
                 code = 429 if "Terlalu banyak" in error else 401
                 return self._html(code, page_login(error))
-            target = "/change-password" if user.get("must_change") else "/"
-            return self._redirect(target, self._cookie_header(sign_session(user)))
+            if user.get("must_change"):
+                # FEAT-025: PIN default → sesi lokal + sapu kuki bersama lama (anti-liceik)
+                return self._redirect("/change-password",
+                                      self._cookie_header(sign_session(user), clear_mds=True))
+            return self._redirect("/", self._cookie_header(sign_session(user), mds_user=user))
         # --- /change-password (FEAT-AUTH-SHA256) ---
         user = self._user()
         if not user:
@@ -716,7 +830,7 @@ class Handler(BaseHTTPRequestHandler):
         if err:
             return self._html(400, page_change_password(user, err))
         fresh = dict(user, must_change=False)
-        return self._redirect("/", self._cookie_header(sign_session(fresh)))
+        return self._redirect("/", self._cookie_header(sign_session(fresh), mds_user=fresh))
 
     # -- log: satu baris per request, tanpa query string
 

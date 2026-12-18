@@ -137,3 +137,5 @@ Jebakan yang kena:
 
 
 
+
+| **FEAT-025** | **SSO fase 2 — kuki sesi bersama** `mds_session` (Domain=.mataharijakarta.cloud, 12 jam, HMAC `SSO_SECRET`): login/ganti-password sukses menerbitkannya dari portal; membuka portal dengan kuki itu = auto-login (bootstrap di /login, is_active + must_change dihitung ulang dari master); logout menyapu kuki lintas subdomain. Sekalian BUG-004: cabang `hub.mataharijakarta.cloud` di `_origin` melempar NameError (`headers` tak terdefinisi) — kini redirect bersih ke control. | ✅ Done (18 Des 2026) | uji lokal 8199 15/15 (`scratch/mds_portal_test2.py`); format token sama dengan handoff FEAT-008 sehingga app tujuan cukup menambah bootstrap — tidak perlu parser baru |
